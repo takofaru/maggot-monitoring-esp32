@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "maggot-esp32.c"
+        "app_config.c"
+        "dht11.c"
+        "lcd_i2c.c"
+        "wifi_manager.c"
+        "mqtt_manager.c"
+        "web_server.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        nvs_flash
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
+        esp_timer
+        esp_driver_gpio
+        esp_driver_i2c
+)
