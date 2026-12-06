@@ -16,7 +16,7 @@ To flash it, run
 ```bash
 idf.py -p <USB_PORT> flash
 ```
-If needed, you can also monitor it by adding ```monitor``` after the command to monitors the output made by the software for debugging purpose
+If needed, you can also monitor it by adding `monitor` after the command to monitors the output made by the software for debugging purpose
 ```bash
 idf.py -p <USB_PORT> flash monitor
 ```
