@@ -21,6 +21,14 @@ If needed, you can also monitor it by adding ```monitor``` after the command to 
 idf.py -p <USB_PORT> flash monitor
 ```
 
+After flashing, the ESP32 starts a Wi-Fi hotspot (`Maggot-ESP32-Setup`, default password `mag32000`) and shows its IP (`192.168.4.1`) on the LCD for 20 seconds on every boot before cycling temperature, humidity, and status.
+
+To configure it:
+1. Connect your phone or computer to the `Maggot-ESP32-Setup` hotspot with password `mag32000`.
+2. Open `http://192.168.4.1` in your browser (the web interface is only accessible through the hotspot).
+3. Scan and connect to your Wi-Fi network. Saved networks are remembered so the ESP32 can reconnect automatically on future boots.
+4. Set your MQTT broker host, port, username, password, and topics (all blank by default), then save. You can also adjust the publish/LCD intervals and change the hotspot password (minimum 8 characters).
+
 # Disclaimer
 This software is purely made by Gemini Hydrogen with Antigravity. The code derives from an old arduino code.
 Any kind of problems can occurs, and if you encounter it, make sure to report it.
