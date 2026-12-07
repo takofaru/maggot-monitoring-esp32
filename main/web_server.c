@@ -8,39 +8,10 @@
 #include <string.h>
 #include "esp_http_server.h"
 #include "esp_log.h"
-#include "lwip/sockets.h"
 #include "cJSON.h"
 
 static const char *TAG = "web_srv";
 static httpd_handle_t s_server = NULL;
-
-static bool ensure_hotspot_only(httpd_req_t *req)
-{
-    int sock = httpd_req_to_sockfd(req);
-    struct sockaddr_storage ss;
-    socklen_t len = sizeof(ss);
-    if (getsockname(sock, (struct sockaddr *)&ss, &len) == 0) {
-        uint8_t ip4[4] = {0};
-        bool have_ip4 = false;
-        if (ss.ss_family == AF_INET) {
-            uint32_t a = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr);
-            ip4[0] = (a >> 24) & 0xFF;
-            ip4[1] = (a >> 16) & 0xFF;
-            ip4[2] = (a >> 8) & 0xFF;
-            ip4[3] = a & 0xFF;
-            have_ip4 = true;
-        } else if (ss.ss_family == AF_INET6) {
-            const uint8_t *b = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
-            memcpy(ip4, b + 12, 4);
-            have_ip4 = true;
-        }
-        if (have_ip4 && !(ip4[0] == 192 && ip4[1] == 168 && ip4[2] == 4 && ip4[3] == 1)) {
-            httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Web interface is only accessible via Hotspot (192.168.4.1)");
-            return false;
-        }
-    }
-    return true;
-}
 
 static esp_err_t send_json(httpd_req_t *req, cJSON *root)
 {
@@ -84,15 +55,12 @@ static cJSON *read_json_body(httpd_req_t *req)
 
 static esp_err_t handle_root(httpd_req_t *req)
 {
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, WEB_UI_HTML, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t handle_status(httpd_req_t *req)
 {
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
-
     app_runtime_state_t rt;
     app_runtime_get(&rt);
     wifi_mgr_status_t w;
@@ -126,31 +94,35 @@ static esp_err_t handle_status(httpd_req_t *req)
 
 static esp_err_t handle_get_config(httpd_req_t *req)
 {
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
-
-    app_config_t cfg;
-    app_config_get(&cfg);
+    app_config_t *cfg = malloc(sizeof(app_config_t));
+    if (!cfg) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    app_config_get(cfg);
 
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "wifi_ssid", cfg.wifi_ssid);
-    cJSON_AddBoolToObject(root, "wifi_configured", cfg.wifi_configured);
-    cJSON_AddStringToObject(root, "ap_pass", cfg.ap_pass);
+    cJSON_AddStringToObject(root, "wifi_ssid", cfg->wifi_ssid);
+    cJSON_AddBoolToObject(root, "wifi_configured", cfg->wifi_configured);
+    cJSON_AddStringToObject(root, "ap_pass", cfg->ap_pass);
 
     cJSON *saved = cJSON_AddArrayToObject(root, "saved_networks");
-    for (int i = 0; i < cfg.saved_count; i++) {
-        cJSON_AddItemToArray(saved, cJSON_CreateString(cfg.saved_networks[i].ssid));
+    for (int i = 0; i < cfg->saved_count; i++) {
+        cJSON_AddItemToArray(saved, cJSON_CreateString(cfg->saved_networks[i].ssid));
     }
 
-    cJSON_AddNumberToObject(root, "publish_interval_ms", cfg.publish_interval_ms);
-    cJSON_AddNumberToObject(root, "lcd_interval_ms", cfg.lcd_interval_ms);
+    cJSON_AddNumberToObject(root, "publish_interval_ms", cfg->publish_interval_ms);
+    cJSON_AddNumberToObject(root, "lcd_interval_ms", cfg->lcd_interval_ms);
 
-    cJSON_AddStringToObject(root, "mqtt_host", cfg.mqtt_host);
-    cJSON_AddNumberToObject(root, "mqtt_port", cfg.mqtt_port);
-    cJSON_AddStringToObject(root, "mqtt_user", cfg.mqtt_user);
-    cJSON_AddStringToObject(root, "mqtt_pass", cfg.mqtt_pass);
-    cJSON_AddStringToObject(root, "mqtt_pub_topic", cfg.mqtt_pub_topic);
-    cJSON_AddStringToObject(root, "mqtt_sub_topic", cfg.mqtt_sub_topic);
+    cJSON_AddStringToObject(root, "mqtt_host", cfg->mqtt_host);
+    cJSON_AddNumberToObject(root, "mqtt_port", cfg->mqtt_port);
+    cJSON_AddBoolToObject(root, "mqtt_tls", cfg->mqtt_tls);
+    cJSON_AddStringToObject(root, "mqtt_user", cfg->mqtt_user);
+    cJSON_AddStringToObject(root, "mqtt_pass", cfg->mqtt_pass);
+    cJSON_AddStringToObject(root, "mqtt_pub_topic", cfg->mqtt_pub_topic);
+    cJSON_AddStringToObject(root, "mqtt_sub_topic", cfg->mqtt_sub_topic);
 
+    free(cfg);
     return send_json(req, root);
 }
 
@@ -164,63 +136,79 @@ static void copy_json_str(cJSON *obj, const char *key, char *dst, size_t max_len
 
 static esp_err_t handle_post_config(httpd_req_t *req)
 {
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
-
     cJSON *body = read_json_body(req);
     if (!body) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
         return ESP_FAIL;
     }
 
-    app_config_t old_cfg, cfg;
-    app_config_get(&old_cfg);
-    cfg = old_cfg;
+    app_config_t *old_cfg = malloc(sizeof(app_config_t));
+    app_config_t *cfg = malloc(sizeof(app_config_t));
+    if (!old_cfg || !cfg) {
+        free(old_cfg);
+        free(cfg);
+        cJSON_Delete(body);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    app_config_get(old_cfg);
+    *cfg = *old_cfg;
 
     cJSON *it;
     if (cJSON_IsNumber(it = cJSON_GetObjectItemCaseSensitive(body, "publish_interval_ms")) && it->valuedouble >= 1000) {
-        cfg.publish_interval_ms = (uint32_t)it->valuedouble;
+        cfg->publish_interval_ms = (uint32_t)it->valuedouble;
     }
     if (cJSON_IsNumber(it = cJSON_GetObjectItemCaseSensitive(body, "lcd_interval_ms")) && it->valuedouble >= 1000) {
-        cfg.lcd_interval_ms = (uint32_t)it->valuedouble;
+        cfg->lcd_interval_ms = (uint32_t)it->valuedouble;
     }
 
     it = cJSON_GetObjectItemCaseSensitive(body, "ap_pass");
     if (cJSON_IsString(it) && it->valuestring) {
         if (strlen(it->valuestring) < 8) {
+            free(old_cfg);
+            free(cfg);
             cJSON_Delete(body);
             cJSON *res = cJSON_CreateObject();
             cJSON_AddBoolToObject(res, "ok", false);
             cJSON_AddStringToObject(res, "error", "Hotspot password must be at least 8 characters (WPA2)");
             return send_json(req, res);
         }
-        strlcpy(cfg.ap_pass, it->valuestring, sizeof(cfg.ap_pass));
+        strlcpy(cfg->ap_pass, it->valuestring, sizeof(cfg->ap_pass));
     }
 
-    copy_json_str(body, "mqtt_host", cfg.mqtt_host, sizeof(cfg.mqtt_host));
+    copy_json_str(body, "mqtt_host", cfg->mqtt_host, sizeof(cfg->mqtt_host));
     if (cJSON_IsNumber(it = cJSON_GetObjectItemCaseSensitive(body, "mqtt_port")) && it->valueint > 0) {
-        cfg.mqtt_port = (uint16_t)it->valueint;
+        cfg->mqtt_port = (uint16_t)it->valueint;
     }
-    copy_json_str(body, "mqtt_user", cfg.mqtt_user, sizeof(cfg.mqtt_user));
-    copy_json_str(body, "mqtt_pass", cfg.mqtt_pass, sizeof(cfg.mqtt_pass));
-    copy_json_str(body, "mqtt_pub_topic", cfg.mqtt_pub_topic, sizeof(cfg.mqtt_pub_topic));
-    copy_json_str(body, "mqtt_sub_topic", cfg.mqtt_sub_topic, sizeof(cfg.mqtt_sub_topic));
+    if (cJSON_IsBool(it = cJSON_GetObjectItemCaseSensitive(body, "mqtt_tls"))) {
+        cfg->mqtt_tls = cJSON_IsTrue(it);
+    }
+    copy_json_str(body, "mqtt_user", cfg->mqtt_user, sizeof(cfg->mqtt_user));
+    copy_json_str(body, "mqtt_pass", cfg->mqtt_pass, sizeof(cfg->mqtt_pass));
+    copy_json_str(body, "mqtt_pub_topic", cfg->mqtt_pub_topic, sizeof(cfg->mqtt_pub_topic));
+    copy_json_str(body, "mqtt_sub_topic", cfg->mqtt_sub_topic, sizeof(cfg->mqtt_sub_topic));
 
     cJSON_Delete(body);
 
-    bool mqtt_changed = (strcmp(old_cfg.mqtt_host, cfg.mqtt_host) != 0 ||
-                         old_cfg.mqtt_port != cfg.mqtt_port ||
-                         strcmp(old_cfg.mqtt_user, cfg.mqtt_user) != 0 ||
-                         strcmp(old_cfg.mqtt_pass, cfg.mqtt_pass) != 0 ||
-                         strcmp(old_cfg.mqtt_sub_topic, cfg.mqtt_sub_topic) != 0);
-    bool ap_pass_changed = (strcmp(old_cfg.ap_pass, cfg.ap_pass) != 0);
+    bool mqtt_changed = (strcmp(old_cfg->mqtt_host, cfg->mqtt_host) != 0 ||
+                         old_cfg->mqtt_port != cfg->mqtt_port ||
+                         old_cfg->mqtt_tls != cfg->mqtt_tls ||
+                         strcmp(old_cfg->mqtt_user, cfg->mqtt_user) != 0 ||
+                         strcmp(old_cfg->mqtt_pass, cfg->mqtt_pass) != 0 ||
+                         strcmp(old_cfg->mqtt_sub_topic, cfg->mqtt_sub_topic) != 0);
+    bool ap_pass_changed = (strcmp(old_cfg->ap_pass, cfg->ap_pass) != 0);
 
-    esp_err_t err = app_config_save(&cfg);
+    esp_err_t err = app_config_save(cfg);
     if (mqtt_changed) {
         mqtt_manager_restart();
     }
     if (ap_pass_changed) {
-        wifi_manager_update_ap_pass(cfg.ap_pass);
+        wifi_manager_update_ap_pass(cfg->ap_pass);
     }
+
+    free(old_cfg);
+    free(cfg);
 
     cJSON *res = cJSON_CreateObject();
     cJSON_AddBoolToObject(res, "ok", err == ESP_OK);
@@ -229,9 +217,12 @@ static esp_err_t handle_post_config(httpd_req_t *req)
 
 static esp_err_t handle_wifi_scan(httpd_req_t *req)
 {
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
+    wifi_scan_entry_t *aps = calloc(WIFI_MGR_MAX_SCAN_APS, sizeof(wifi_scan_entry_t));
+    if (!aps) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
 
-    wifi_scan_entry_t aps[WIFI_MGR_MAX_SCAN_APS];
     uint16_t count = 0;
     esp_err_t err = wifi_manager_scan(aps, WIFI_MGR_MAX_SCAN_APS, &count);
 
@@ -246,13 +237,13 @@ static esp_err_t handle_wifi_scan(httpd_req_t *req)
         cJSON_AddBoolToObject(item, "auth", aps[i].authmode != 0);
         cJSON_AddItemToArray(arr, item);
     }
+
+    free(aps);
     return send_json(req, root);
 }
 
 static esp_err_t handle_wifi_connect(httpd_req_t *req)
 {
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
-
     cJSON *body = read_json_body(req);
     if (!body) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
@@ -276,13 +267,16 @@ static esp_err_t handle_wifi_connect(httpd_req_t *req)
     bool remember = cJSON_IsBool(j_rem) ? cJSON_IsTrue(j_rem) : true;
 
     if (cJSON_IsBool(j_saved) && cJSON_IsTrue(j_saved)) {
-        app_config_t cfg;
-        app_config_get(&cfg);
-        for (int i = 0; i < cfg.saved_count; i++) {
-            if (strcmp(cfg.saved_networks[i].ssid, j_ssid->valuestring) == 0) {
-                strlcpy(pass_buf, cfg.saved_networks[i].pass, sizeof(pass_buf));
-                break;
+        app_config_t *cfg = malloc(sizeof(app_config_t));
+        if (cfg) {
+            app_config_get(cfg);
+            for (int i = 0; i < cfg->saved_count; i++) {
+                if (strcmp(cfg->saved_networks[i].ssid, j_ssid->valuestring) == 0) {
+                    strlcpy(pass_buf, cfg->saved_networks[i].pass, sizeof(pass_buf));
+                    break;
+                }
             }
+            free(cfg);
         }
         remember = true;
     } else if (cJSON_IsString(j_pass) && j_pass->valuestring) {
@@ -299,8 +293,6 @@ static esp_err_t handle_wifi_connect(httpd_req_t *req)
 
 static esp_err_t handle_wifi_forget(httpd_req_t *req)
 {
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
-
     cJSON *body = read_json_body(req);
     if (!body) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
@@ -321,7 +313,6 @@ static esp_err_t handle_wifi_forget(httpd_req_t *req)
 static esp_err_t handle_404_redirect(httpd_req_t *req, httpd_err_code_t err)
 {
     (void)err;
-    if (!ensure_hotspot_only(req)) return ESP_FAIL;
     httpd_resp_set_status(req, "302 Found");
     httpd_resp_set_hdr(req, "Location", "/");
     httpd_resp_send(req, NULL, 0);
@@ -335,6 +326,7 @@ esp_err_t web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.stack_size = 8192;
     cfg.max_uri_handlers = 8;
     cfg.lru_purge_enable = true;
 
@@ -358,6 +350,6 @@ esp_err_t web_server_start(void)
     }
     httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, handle_404_redirect);
 
-    ESP_LOGI(TAG, "HTTP server started on Hotspot (192.168.4.1:%u)", cfg.server_port);
+    ESP_LOGI(TAG, "HTTP server started on Hotspot (192.168.4.1) & STA IP (port %u)", cfg.server_port);
     return ESP_OK;
 }

@@ -10,7 +10,7 @@ extern "C" {
 
 #define APP_WIFI_SSID_MAX       33
 #define APP_WIFI_PASS_MAX       65
-#define APP_MAX_SAVED_NETWORKS  6
+#define APP_MAX_SAVED_NETWORKS  3
 #define APP_MQTT_HOST_MAX       128
 #define APP_MQTT_USER_MAX       64
 #define APP_MQTT_PASS_MAX       64
@@ -33,6 +33,7 @@ typedef struct {
 
     char mqtt_host[APP_MQTT_HOST_MAX];
     uint16_t mqtt_port;
+    bool mqtt_tls;
     char mqtt_user[APP_MQTT_USER_MAX];
     char mqtt_pass[APP_MQTT_PASS_MAX];
     char mqtt_pub_topic[APP_MQTT_TOPIC_MAX];

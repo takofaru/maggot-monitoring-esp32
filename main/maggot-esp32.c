@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -97,6 +98,13 @@ static void update_lcd_page(int *page, const app_runtime_state_t *rt)
 static void sensor_monitor_task(void *arg)
 {
     (void)arg;
+    app_config_t *cfg = malloc(sizeof(app_config_t));
+    if (!cfg) {
+        ESP_LOGE(TAG, "Failed to allocate app_config_t in sensor_monitor_task");
+        vTaskDelete(NULL);
+        return;
+    }
+
     int64_t last_pub_ms = -100000;
     int64_t last_lcd_ms = -100000;
     int lcd_page = 0;
@@ -109,33 +117,33 @@ static void sensor_monitor_task(void *arg)
 
     while (1) {
         int64_t now_ms = esp_timer_get_time() / 1000LL;
-        app_config_t cfg;
-        app_config_get(&cfg);
+        app_config_get(cfg);
 
         wifi_mgr_status_t w;
         wifi_manager_get_status(&w);
         if (w.sta_connected && !mqtt_started) {
-            mqtt_manager_start();
-            mqtt_started = true;
+            if (mqtt_manager_start() == ESP_OK) {
+                mqtt_started = true;
+            }
         }
 
-        if ((now_ms - last_pub_ms) >= (int64_t)cfg.publish_interval_ms) {
+        if ((now_ms - last_pub_ms) >= (int64_t)cfg->publish_interval_ms) {
             last_pub_ms = now_ms;
 
             float temp = 0.0f, hum = 0.0f;
             esp_err_t derr = dht11_read(DHT_PIN, &temp, &hum);
 
-            uint32_t age_days = cfg.age_offset_days + (uint32_t)((uint64_t)now_ms / ONE_DAY_MS);
-            if (!cfg.phase_override) {
+            uint32_t age_days = cfg->age_offset_days + (uint32_t)((uint64_t)now_ms / ONE_DAY_MS);
+            if (!cfg->phase_override) {
                 const char *auto_phase = app_phase_for_age(age_days);
                 strlcpy(rt.phase, auto_phase, sizeof(rt.phase));
                 app_phase_defaults(auto_phase, &rt.temp_min, &rt.temp_max, &rt.humid_min, &rt.humid_max);
             } else {
-                strlcpy(rt.phase, cfg.phase_name, sizeof(rt.phase));
-                rt.temp_min = cfg.temp_min;
-                rt.temp_max = cfg.temp_max;
-                rt.humid_min = cfg.humid_min;
-                rt.humid_max = cfg.humid_max;
+                strlcpy(rt.phase, cfg->phase_name, sizeof(rt.phase));
+                rt.temp_min = cfg->temp_min;
+                rt.temp_max = cfg->temp_max;
+                rt.humid_min = cfg->humid_min;
+                rt.humid_max = cfg->humid_max;
             }
             rt.age_days = age_days;
 
@@ -145,7 +153,7 @@ static void sensor_monitor_task(void *arg)
                 gpio_set_level(LED_HIJAU_PIN, 0);
                 gpio_set_level(LED_KUNING_PIN, 1);
                 buzzer_pulse_300ms();
-                ESP_LOGW(TAG, "DHT11 read error: %s", esp_err_to_name(derr));
+                ESP_LOGW(TAG, "DHT11 read error: %s (MQTT publish skipped)", esp_err_to_name(derr));
             } else {
                 rt.sensor_ok = true;
                 rt.temperature = temp;
@@ -174,7 +182,7 @@ static void sensor_monitor_task(void *arg)
             app_runtime_set(&rt);
         }
 
-        if (now_ms >= boot_ip_until_ms && (now_ms - last_lcd_ms) >= (int64_t)cfg.lcd_interval_ms) {
+        if (now_ms >= boot_ip_until_ms && (now_ms - last_lcd_ms) >= (int64_t)cfg->lcd_interval_ms) {
             last_lcd_ms = now_ms;
             update_lcd_page(&lcd_page, &rt);
         }
@@ -207,5 +215,5 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_manager_init());
     ESP_ERROR_CHECK(web_server_start());
 
-    xTaskCreate(sensor_monitor_task, "sensor_mon", 4096, NULL, 5, NULL);
+    xTaskCreate(sensor_monitor_task, "sensor_mon", 8192, NULL, 5, NULL);
 }

@@ -232,7 +232,7 @@ esp_err_t wifi_manager_init(void)
     esp_wifi_set_ps(WIFI_PS_NONE);
     esp_wifi_set_max_tx_power(80);
 
-    xTaskCreate(wifi_bg_monitor_task, "wifi_bg", 4096, NULL, 4, NULL);
+    xTaskCreate(wifi_bg_monitor_task, "wifi_bg", 8192, NULL, 5, NULL);
     return ESP_OK;
 }
 

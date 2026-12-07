@@ -24,6 +24,7 @@ static void set_defaults(app_config_t *cfg)
 
     cfg->mqtt_host[0] = '\0';
     cfg->mqtt_port = 1883;
+    cfg->mqtt_tls = false;
     cfg->mqtt_user[0] = '\0';
     cfg->mqtt_pass[0] = '\0';
     cfg->mqtt_pub_topic[0] = '\0';
@@ -89,6 +90,13 @@ esp_err_t app_config_init(void)
     if (nvs_get_u8(h, "saved_cnt", &u8) == ESP_OK) {
         s_cfg.saved_count = (u8 <= APP_MAX_SAVED_NETWORKS) ? u8 : APP_MAX_SAVED_NETWORKS;
     }
+
+    if (nvs_get_u8(h, "mqtt_tls", &u8) == ESP_OK) {
+        s_cfg.mqtt_tls = (u8 != 0);
+    } else {
+        s_cfg.mqtt_tls = (s_cfg.mqtt_port == 8883);
+    }
+
     blob_len = sizeof(s_cfg.saved_networks);
     if (nvs_get_blob(h, "saved_nets", s_cfg.saved_networks, &blob_len) != ESP_OK) {
         s_cfg.saved_count = 0;
@@ -157,6 +165,7 @@ static esp_err_t persist_config(const app_config_t *cfg)
 
     nvs_set_str(h, "mqtt_host", cfg->mqtt_host);
     nvs_set_u16(h, "mqtt_port", cfg->mqtt_port);
+    nvs_set_u8(h, "mqtt_tls", cfg->mqtt_tls ? 1 : 0);
     nvs_set_str(h, "mqtt_user", cfg->mqtt_user);
     nvs_set_str(h, "mqtt_pass", cfg->mqtt_pass);
     nvs_set_str(h, "mqtt_pub", cfg->mqtt_pub_topic);
